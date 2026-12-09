@@ -4,6 +4,7 @@
 
 # ── CREDENTIALS & SECRETS (NEVER commit these) ──────────────
 random(do not push to github)/
+docs/
 *.env
 .env
 .env.*
@@ -17,7 +18,7 @@ google-credentials*.json
 *.pem
 *.key
 *.p12
-
+docs/
 # ── Python / Backend ────────────────────────────────────────
 __pycache__/
 *.py[cod]

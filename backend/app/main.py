@@ -3,7 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
-from app.routers import health, auth, chat, projects, papers, messages
+from app.routers import health, auth, chat, projects, papers, messages, canvas
 from app.services import neo4j_service
 
 
@@ -44,3 +44,4 @@ app.include_router(chat.router,     prefix="/api/v1/chat",     tags=["chat"])
 app.include_router(projects.router, prefix="/api/v1/projects", tags=["projects"])
 app.include_router(messages.router, prefix="/api/v1/projects", tags=["messages"])
 app.include_router(papers.router,   prefix="/api/v1/papers",   tags=["papers"])
+app.include_router(canvas.router,   prefix="/api/v1/canvas",   tags=["canvas"])

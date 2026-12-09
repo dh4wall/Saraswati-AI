@@ -63,11 +63,15 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 export async function getPaperRecommendations(
     interests: string[],
     limit = 4,
+    refresh = false,
 ): Promise<Paper[]> {
     const params = new URLSearchParams({
         interests: interests.join(','),
         limit: String(limit),
     })
+    if (refresh) {
+        params.set('refresh', 'true')
+    }
     return apiFetch<Paper[]>(`/api/v1/papers/recommendations?${params}`)
 }
 
@@ -105,4 +109,48 @@ export async function createProjectNote(projectId: string, content: string, sour
 
 export async function deleteProjectNote(projectId: string, noteId: string): Promise<void> {
     await apiFetch(`/api/v1/projects/${projectId}/notes/${noteId}`, { method: 'DELETE' })
+}
+
+/**
+ * Trigger on-demand PDF/abstract ingestion for a paper into RAG + Neo4j.
+ */
+export async function ingestPaper(
+    paper: Paper,
+    projectId?: string,
+    includePdf = true,
+): Promise<{ status: string; arxiv_id: string; paper_id: string | null; chunks_indexed: number; mode: string }> {
+    return apiFetch('/api/v1/papers/ingest', {
+        method: 'POST',
+        body: JSON.stringify({
+            arxiv_id: paper.arxiv_id,
+            title: paper.title,
+            authors: paper.authors,
+            abstract: paper.abstract_snippet,
+            published: paper.published,
+            pdf_url: paper.pdf_url,
+            categories: paper.categories,
+            project_id: projectId,
+            include_pdf: includePdf,
+        }),
+    })
+}
+
+export interface CompileLatexResponse {
+    success: boolean
+    pdf_base64: string | null
+    log: string
+    error: string | null
+}
+
+/**
+ * Compile LaTeX source and assets into a real PDF via the backend Tectonic compiler.
+ */
+export async function compileLatex(
+    source: string,
+    assets: { name: string; data_url: string }[] = [],
+): Promise<CompileLatexResponse> {
+    return apiFetch<CompileLatexResponse>('/api/v1/canvas/compile', {
+        method: 'POST',
+        body: JSON.stringify({ source, assets }),
+    })
 }

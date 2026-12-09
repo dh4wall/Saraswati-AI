@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { motion } from 'framer-motion'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { AppShell } from '@/components/AppShell'
 import { getPaperRecommendations, listProjects, type Paper, type Project } from '@/lib/api'
@@ -96,13 +97,60 @@ function PaperSkeleton() {
   )
 }
 
+// ── Client-side dashboard cache (survives route switches, cleared on refresh) ──
+interface DashboardCacheEntry {
+  key: string
+  papers: Paper[]
+  projects: Project[]
+}
+
+const CACHE_STORAGE_KEY = 'saraswati_dashboard_cache_v1'
+let _memoryCache: DashboardCacheEntry | null = null
+
+function makeCacheKey(userId: string, interests: string[]): string {
+  return `${userId}:${[...interests].map(s => s.trim().toLowerCase()).sort().join(',')}`
+}
+
+function readDashboardCache(key: string): DashboardCacheEntry | null {
+  if (_memoryCache && _memoryCache.key === key && _memoryCache.papers.length > 0) {
+    return _memoryCache
+  }
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = sessionStorage.getItem(CACHE_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as DashboardCacheEntry
+    if (parsed?.key === key && Array.isArray(parsed.papers) && parsed.papers.length > 0) {
+      _memoryCache = parsed
+      return parsed
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null
+}
+
+function writeDashboardCache(key: string, papers: Paper[], projects: Project[]): void {
+  const entry: DashboardCacheEntry = { key, papers, projects }
+  _memoryCache = entry
+  if (typeof window === 'undefined') return
+  try {
+    sessionStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(entry))
+  } catch {
+    // ignore quota/storage errors
+  }
+}
+
 // ── Page ───────────────────────────────────────────────────────────────────
 export default function DashboardPage() {
+  const router = useRouter()
   const [papers, setPapers]       = useState<Paper[]>([])
   const [projects, setProjects]   = useState<Project[]>([])
   const [loading, setLoading]     = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError]         = useState<string | null>(null)
   const [interests, setInterests] = useState<string[]>([])
+  const [cacheKey, setCacheKey]   = useState('')
   const [displayName, setDisplayName] = useState('')
 
   const greeting = () => {
@@ -110,22 +158,29 @@ export default function DashboardPage() {
     return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
   }
 
-  const fetchData = useCallback(async (userInterests: string[]) => {
-    setLoading(true)
+  const fetchData = useCallback(async (userInterests: string[], key: string, forceRefresh = false) => {
+    if (forceRefresh) {
+      setRefreshing(true)
+    } else {
+      setLoading(true)
+    }
     setError(null)
     try {
-      // Fetch papers and projects in parallel
       const [paperResults, projectResults] = await Promise.all([
-        getPaperRecommendations(userInterests, 6),
-        listProjects()
+        getPaperRecommendations(userInterests, 6, forceRefresh),
+        listProjects(),
       ])
       setPapers(paperResults)
       setProjects(projectResults)
+      if (key && paperResults.length > 0) {
+        writeDashboardCache(key, paperResults, projectResults)
+      }
     } catch (err) {
       console.error('Dashboard fetch error:', err)
       setError('Could not load your dashboard. Is the backend running?')
     } finally {
       setLoading(false)
+      setRefreshing(false)
     }
   }, [])
 
@@ -133,13 +188,31 @@ export default function DashboardPage() {
     const init = async () => {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
+      const userId = user?.id ?? 'anon'
       const userInterests: string[] = user?.user_metadata?.interests ?? ['Machine Learning', 'NLP']
       const name: string = user?.user_metadata?.display_name ?? user?.email?.split('@')[0] ?? ''
-      
+      const key = makeCacheKey(userId, userInterests)
+
       setInterests(userInterests)
+      setCacheKey(key)
       setDisplayName(name)
 
-      await fetchData(userInterests)
+      const cached = readDashboardCache(key)
+      if (cached) {
+        setPapers(cached.papers)
+        setProjects(cached.projects)
+        setLoading(false)
+        // Silently refresh projects list without blocking or re-fetching papers
+        listProjects()
+          .then(latestProjects => {
+            setProjects(latestProjects)
+            writeDashboardCache(key, cached.papers, latestProjects)
+          })
+          .catch(() => {})
+        return
+      }
+
+      await fetchData(userInterests, key, false)
     }
     init()
   }, [fetchData])
@@ -219,11 +292,12 @@ export default function DashboardPage() {
               </p>
             )}
             <button
-              onClick={() => fetchData(interests)}
-              className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-400 transition-colors"
-              title="Refresh"
+              onClick={() => fetchData(interests, cacheKey, true)}
+              disabled={refreshing || loading}
+              className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-400 transition-colors disabled:opacity-50"
+              title="Refresh papers"
             >
-              <span className="material-symbols-outlined" style={{ fontSize: '16px' }}>refresh</span>
+              <span className={`material-symbols-outlined ${refreshing ? 'animate-spin' : ''}`} style={{ fontSize: '16px' }}>refresh</span>
             </button>
           </div>
         </div>
@@ -272,7 +346,7 @@ export default function DashboardPage() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.35, delay: 0.05 + i * 0.08 }}
               className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:border-[color:var(--color-primary)]/40 hover:shadow-md transition-all flex items-center gap-5 cursor-pointer group"
-              onClick={() => window.location.href = `/dashboard/explore/${project.id}?title=${encodeURIComponent(project.title)}`}
+              onClick={() => router.push(`/dashboard/explore/${project.id}?title=${encodeURIComponent(project.title)}`)}
             >
               {/* Icon */}
               <div className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${i % 2 === 0 ? 'bg-blue-50 text-blue-500' : 'bg-indigo-50 text-indigo-500'}`}>
@@ -325,7 +399,17 @@ export default function DashboardPage() {
       </section>
 
       {/* ── Floating chat ── */}
-      <button className="fixed bottom-8 right-8 w-13 h-13 w-[52px] h-[52px] bg-[color:var(--color-primary)] text-white rounded-full shadow-lg shadow-blue-500/40 flex items-center justify-center hover:scale-110 active:scale-95 transition-all z-50">
+      <button
+        onClick={() =>
+          router.push(
+            projects.length > 0
+              ? `/dashboard/explore/${projects[0].id}?title=${encodeURIComponent(projects[0].title)}`
+              : '/dashboard/explore'
+          )
+        }
+        title="Open Research Chat"
+        className="fixed bottom-8 right-8 w-13 h-13 w-[52px] h-[52px] bg-[color:var(--color-primary)] text-white rounded-full shadow-lg shadow-blue-500/40 flex items-center justify-center hover:scale-110 active:scale-95 transition-all z-50"
+      >
         <span className="material-symbols-outlined" style={{ fontSize: '24px', fontVariationSettings: "'FILL' 1" }}>chat_bubble</span>
       </button>
     </AppShell>

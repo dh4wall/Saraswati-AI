@@ -5,11 +5,11 @@ import { motion, AnimatePresence } from 'framer-motion'
 import Link from 'next/link'
 import { useParams, useSearchParams, useRouter } from 'next/navigation'
 import { 
-  Paper, Note, Project,
-  getProjectNotes, createProjectNote, deleteProjectNote,
-  listProjects // used in canvas for simple fetching or could use getProject
+  Paper, Note,
+  getProject, getProjectNotes, createProjectNote, deleteProjectNote, ingestPaper,
 } from '@/lib/api'
 import { createClient } from '@/lib/supabase/client'
+import { MarkdownMessage } from '@/components/MarkdownMessage'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000'
 
@@ -25,32 +25,6 @@ interface Message {
   content?: string
   chips?: string[]
   paper?: Paper
-}
-
-// ── Simple markdown renderer ───────────────────────────────────────────────
-function renderMarkdown(text: string): string {
-  return text
-    // Headers
-    .replace(/^#### (.+)$/gm, '<h4 class="md-h4">$1</h4>')
-    .replace(/^### (.+)$/gm, '<h3 class="md-h3">$1</h3>')
-    .replace(/^## (.+)$/gm, '<h2 class="md-h2">$1</h2>')
-    .replace(/^# (.+)$/gm, '<h1 class="md-h1">$1</h1>')
-    // Bold + italic
-    .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    // Inline code
-    .replace(/`([^`]+)`/g, '<code class="md-code">$1</code>')
-    // Bullet lists (*, -, •)
-    .replace(/^\*{1}\s{3}(.+)$/gm, '<li>$1</li>')
-    .replace(/^[-•]\s(.+)$/gm, '<li>$1</li>')
-    // Wrap consecutive <li> in <ul>
-    .replace(/((<li>.*<\/li>\n?)+)/g, '<ul class="md-ul">$1</ul>')
-    // Horizontal rule
-    .replace(/^---$/gm, '<hr class="md-hr">')
-    // Blank lines → paragraph break
-    .replace(/\n\n+/g, '</p><p class="md-p">')
-    .replace(/\n/g, '<br/>')
 }
 
 // ── Credibility badge ──────────────────────────────────────────────────────
@@ -147,16 +121,15 @@ function ChatMessage({ msg, onChipClick, onOpenPaper, onAddNote }: {
     </div>
   )
 
-  // assistant / error — rendered markdown
-  const html = msg.content ? `<p class="md-p">${renderMarkdown(msg.content)}</p>` : ''
+  // assistant / error — rendered markdown (GFM tables, code, LaTeX math)
   return (
     <div className="flex gap-3 my-3">
       <div className="w-7 h-7 rounded-full bg-gradient-to-br from-blue-400 to-indigo-500 flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
         <span className="material-symbols-outlined text-white" style={{ fontSize: '14px', fontVariationSettings: "'FILL' 1" }}>auto_awesome</span>
       </div>
-      <div className={`flex-1 min-w-0 markdown-body text-sm leading-relaxed ${msg.type === 'error' ? 'text-red-500' : 'text-slate-700'}`}>
+      <div className={`flex-1 min-w-0 text-sm leading-relaxed ${msg.type === 'error' ? 'text-red-500' : 'text-slate-700'}`}>
         {msg.content
-          ? <div dangerouslySetInnerHTML={{ __html: html }} />
+          ? (msg.type === 'error' ? <p>{msg.content}</p> : <MarkdownMessage content={msg.content} />)
           : <span className="text-slate-300 italic">thinking…</span>
         }
       </div>
@@ -301,8 +274,9 @@ export default function CanvasPage() {
   const params = useParams()
   const searchParams = useSearchParams()
   const projectId = params?.projectId as string
-  const projectTitle = searchParams?.get('title') ?? 'Research Project'
+  const initialTitle = searchParams?.get('title') ?? 'Research Project'
 
+  const [projectTitle, setProjectTitle] = useState(initialTitle)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -313,18 +287,26 @@ export default function CanvasPage() {
   const chatEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
+  useEffect(() => {
+    if (searchParams?.get('title') || !projectId) return
+    getProject(projectId)
+      .then(p => { if (p?.title) setProjectTitle(p.title) })
+      .catch(() => {})
+  }, [projectId, searchParams])
+
   // ── Persist a single message to Supabase ─────────────────────────────────
   const persistMessage = async (type: string, content?: string, metadata?: Record<string, unknown>) => {
     try {
       const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
-      
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (session?.access_token) {
+        headers['Authorization'] = `Bearer ${session.access_token}`
+      }
+
       await fetch(`${API_URL}/api/v1/projects/${encodeURIComponent(projectId)}/messages`, {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token}`
-        },
+        headers,
         body: JSON.stringify({ msg_type: type, content, metadata }),
       })
     } catch (e) {
@@ -372,11 +354,13 @@ export default function CanvasPage() {
       try {
         const supabase = createClient()
         const { data: { session } } = await supabase.auth.getSession()
+        const headers: Record<string, string> = {}
+        if (session?.access_token) {
+          headers['Authorization'] = `Bearer ${session.access_token}`
+        }
 
         const resp = await fetch(`${API_URL}/api/v1/projects/${encodeURIComponent(projectId)}/messages`, {
-          headers: {
-            'Authorization': `Bearer ${session?.access_token}`
-          }
+          headers,
         })
         if (!resp.ok) throw new Error('failed')
         const rows: Array<{ id: number; msg_type: string; content?: string; metadata?: Record<string, unknown>; created_at: string }> = await resp.json()
@@ -474,12 +458,14 @@ export default function CanvasPage() {
       .map(m => ({ role: m.type === 'user' ? 'user' : 'assistant', content: m.content ?? '' }))
 
     // Collect new messages to persist after stream ends
+    let assistantContent = ''
     const newMsgs: Array<{ type: string; content?: string; metadata?: Record<string, unknown> }> = []
     const origHandleSSEEvent = handleSSEEvent
 
     const trackingHandler = (event: Record<string, unknown>, mid: string) => {
       origHandleSSEEvent(event, mid)
       const t = event.type as string
+      if (t === 'text') assistantContent += (event.content as string) ?? ''
       if (t === 'paper_artifact') newMsgs.push({ type: 'paper_artifact', metadata: { paper: event.paper } })
       if (t === 'suggestion_chips') newMsgs.push({ type: 'chips', metadata: { chips: event.chips } })
     }
@@ -487,12 +473,13 @@ export default function CanvasPage() {
     try {
       const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (session?.access_token) {
+        headers['Authorization'] = `Bearer ${session.access_token}`
+      }
 
       const resp = await fetch(`${API_URL}/api/v1/chat/research`, {
-        method: 'POST', headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token}`
-        },
+        method: 'POST', headers,
         body: JSON.stringify({
           project_id: projectId,
           message: text,
@@ -501,17 +488,14 @@ export default function CanvasPage() {
           active_paper: activePaper ?? null,
         }),
       })
+      if (!resp.ok) throw new Error(`API error ${resp.status}`)
       await processStreamWith(resp, assistantId, trackingHandler)
     } catch {
       setMessages(m => m.map(msg => msg.id === assistantId ? { ...msg, type: 'error', content: 'Failed to reach the backend.' } : msg))
     } finally {
       setStreaming(false)
       // Persist assistant response and other artifacts after stream ends
-      setMessages(current => {
-        const aiMsg = current.find(m => m.id === assistantId)
-        if (aiMsg?.content) void persistMessage('assistant', aiMsg.content)
-        return current
-      })
+      if (assistantContent) void persistMessage('assistant', assistantContent)
       for (const m of newMsgs) void persistMessage(m.type, m.content, m.metadata)
     }
   }
@@ -523,25 +507,12 @@ export default function CanvasPage() {
   const openPaper = (p: Paper) => {
     setActivePaper(p)
     setShowTools(true)
+    // Deep-index the paper's full PDF in the background so follow-up questions use full-text RAG
+    void ingestPaper(p, projectId, true).catch(() => {})
   }
 
   return (
     <>
-      {/* Markdown styles */}
-      <style>{`
-        .markdown-body .md-h1 { font-size: 1.1rem; font-weight: 900; color: var(--color-deep-indigo); margin: 1.25rem 0 0.5rem; }
-        .markdown-body .md-h2 { font-size: 1rem; font-weight: 800; color: var(--color-deep-indigo); margin: 1rem 0 0.4rem; }
-        .markdown-body .md-h3 { font-size: 0.875rem; font-weight: 700; color: var(--color-deep-indigo); margin: 0.75rem 0 0.3rem; }
-        .markdown-body .md-h4 { font-size: 0.8rem; font-weight: 600; margin: 0.5rem 0 0.2rem; }
-        .markdown-body .md-p  { margin: 0.4rem 0; }
-        .markdown-body .md-ul { list-style: disc; padding-left: 1.25rem; margin: 0.5rem 0; }
-        .markdown-body .md-ul li { margin: 0.25rem 0; }
-        .markdown-body .md-code { background: #f1f5f9; padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.75rem; font-family: monospace; color: #3b5bdb; }
-        .markdown-body .md-hr  { border: none; border-top: 1px solid #e2e8f0; margin: 0.75rem 0; }
-        .markdown-body strong { font-weight: 700; color: #1e293b; }
-        .markdown-body em { font-style: italic; }
-      `}</style>
-
       <div className="h-screen flex overflow-hidden bg-slate-100">
 
         {/* ── Left chat panel (wider) ── */}

@@ -91,10 +91,17 @@ async def create_project(body: ProjectCreate, user_id: str = Depends(get_current
 async def get_project(project_id: str, user_id: str = Depends(get_current_user_id)):
     """Return a single project by ID."""
     sb = get_supabase()
-    resp = sb.table("research_projects").select("*").eq("id", project_id).eq("user_id", user_id).single().execute()
+    resp = (
+        sb.table("research_projects")
+        .select("*")
+        .eq("id", project_id)
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
     if not resp.data:
         raise HTTPException(status_code=404, detail="Project not found")
-    return resp.data
+    return resp.data[0]
 
 
 # ── Notes endpoints ───────────────────────────────────────────────────────

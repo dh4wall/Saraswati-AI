@@ -52,9 +52,28 @@ async def search_papers(query: str, max_results: int = 5) -> list[dict[str, Any]
         return results
 
     try:
-        papers = await asyncio.get_event_loop().run_in_executor(None, _sync_search)
+        papers = await asyncio.to_thread(_sync_search)
         logger.info("✅ ArXiv: fetched %d papers for query '%s'", len(papers), query)
         return papers
     except Exception as exc:
         logger.error("ArXiv search failed for query '%s': %s", query, exc)
         return []
+
+
+async def get_paper_by_id(arxiv_id: str) -> dict[str, Any] | None:
+    """Fetch metadata for a single ArXiv paper by ID."""
+    clean_id = (arxiv_id or "").strip()
+    if not clean_id:
+        return None
+
+    def _sync_fetch() -> dict[str, Any] | None:
+        search = arxiv.Search(id_list=[clean_id])
+        for result in _client.results(search):
+            return _build_paper_dict(result)
+        return None
+
+    try:
+        return await asyncio.to_thread(_sync_fetch)
+    except Exception as exc:
+        logger.error("ArXiv fetch by ID failed for '%s': %s", clean_id, exc)
+        return None

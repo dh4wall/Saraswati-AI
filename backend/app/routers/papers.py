@@ -7,12 +7,25 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from pydantic import BaseModel
 
 from app.services import arxiv_service, ingestion_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+class PaperIngestRequest(BaseModel):
+    arxiv_id: str
+    title: str | None = None
+    authors: list[str] = []
+    abstract: str | None = None
+    published: str | None = None
+    pdf_url: str | None = None
+    categories: list[str] = []
+    project_id: str | None = None
+    include_pdf: bool = True
 
 
 def _deduplicate(papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -53,6 +66,7 @@ async def get_recommendations(
         description="Comma-separated list of research interests",
     ),
     limit: int = Query(4, ge=1, le=12, description="Number of papers to return"),
+    refresh: bool = Query(False, description="Bypass cache and fetch fresh papers from ArXiv"),
 ) -> list[dict[str, Any]]:
     """
     Fetches paper recommendations from ArXiv based on user interests.
@@ -70,22 +84,23 @@ async def get_recommendations(
     sb = get_supabase()
     from datetime import datetime, timedelta
     
-    try:
-        # We look for a cache entry less than 24 hours old
-        threshold = (datetime.utcnow() - timedelta(hours=24)).isoformat()
-        cache_resp = (
-            sb.table("recommendation_cache")
-            .select("papers, created_at")
-            .eq("interests", cache_key)
-            .gt("created_at", threshold)
-            .execute()
-        )
-        if cache_resp.data:
-            logger.info("Serving paper recommendations from cache for: %s", cache_key)
-            cached_papers = cache_resp.data[0]["papers"]
-            return cached_papers[:limit]
-    except Exception as exc:
-        logger.warning("Cache check failed: %s", exc)
+    if not refresh:
+        try:
+            # We look for a cache entry less than 24 hours old
+            threshold = (datetime.utcnow() - timedelta(hours=24)).isoformat()
+            cache_resp = (
+                sb.table("recommendation_cache")
+                .select("papers, created_at")
+                .eq("interests", cache_key)
+                .gt("created_at", threshold)
+                .execute()
+            )
+            if cache_resp.data:
+                logger.info("Serving paper recommendations from cache for: %s", cache_key)
+                cached_papers = cache_resp.data[0]["papers"]
+                return cached_papers[:limit]
+        except Exception as exc:
+            logger.warning("Cache check failed: %s", exc)
 
     # 2. Cache Miss: Fetch from ArXiv
     all_papers: list[dict[str, Any]] = []
@@ -108,7 +123,42 @@ async def get_recommendations(
         logger.error("Failed to update cache: %s", exc)
 
     # 4. Background Ingestion
-    for paper in unique_papers[:limit]:
-        background_tasks.add_task(ingestion_service.ingest_paper, paper)
+    background_tasks.add_task(
+        ingestion_service.ingest_papers_batch,
+        unique_papers[:limit],
+        None,
+        topics[0] if topics else None,
+    )
 
     return formatted_papers[:limit]
+
+
+@router.post("/ingest", summary="Ingest a paper (abstract or PDF full text) into RAG + Neo4j")
+async def ingest_single_paper(body: PaperIngestRequest) -> dict[str, Any]:
+    """
+    On-demand paper ingestion endpoint.
+    Fetches metadata from ArXiv if only `arxiv_id` is provided, extracts PDF text
+    when `include_pdf=True`, stores chunks in Supabase pgvector, and updates Neo4j.
+    """
+    paper_data: dict[str, Any] | None = None
+    if not body.title or not body.pdf_url:
+        paper_data = await arxiv_service.get_paper_by_id(body.arxiv_id)
+
+    if paper_data is None:
+        if not body.title:
+            raise HTTPException(status_code=404, detail=f"Paper '{body.arxiv_id}' not found on ArXiv")
+        paper_data = {
+            "arxiv_id": body.arxiv_id,
+            "title": body.title,
+            "authors": body.authors,
+            "abstract": body.abstract or "",
+            "published": body.published,
+            "pdf_url": body.pdf_url or f"https://arxiv.org/pdf/{body.arxiv_id}",
+            "categories": body.categories,
+        }
+
+    return await ingestion_service.ingest_paper(
+        paper_data,
+        project_id=body.project_id,
+        include_pdf=body.include_pdf,
+    )

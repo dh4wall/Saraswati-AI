@@ -102,3 +102,39 @@ async def research_greeting(project_id: str, project_title: str = "your project"
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ── Critique endpoint (Canvas Overleaf review) ─────────────────────────────
+class CritiqueRequest(BaseModel):
+    project_id: str
+    title: str = "Untitled Paper"
+    content: str
+    format_mode: str = "latex"
+    custom_guidelines: str | None = None
+
+
+@router.post("/critique")
+async def critique_paper(body: CritiqueRequest) -> StreamingResponse:
+    """
+    Streams SSE critique feedback evaluating a draft against default academic
+    properties and optional strict user-provided guidelines.
+    """
+    async def critique_stream():
+        async for chunk in research_agent.run_critique_stream(
+            project_id=body.project_id,
+            title=body.title,
+            content=body.content,
+            format_mode=body.format_mode,
+            custom_guidelines=body.custom_guidelines,
+        ):
+            yield chunk
+
+    return StreamingResponse(
+        critique_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
