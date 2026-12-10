@@ -54,7 +54,7 @@ Present your quantitative comparisons and qualitative analysis.
 
 \\begin{thebibliography}{9}
 \\bibitem{vaswani2017}
-A. Vaswani et al., \x60\x60Attention Is All You Need,'' NeurIPS, 2017.
+A. Vaswani et al., "Attention Is All You Need," NeurIPS, 2017.
 \\end{thebibliography}
 
 \\end{document}
