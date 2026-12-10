@@ -7,13 +7,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
+import platform
 import shutil
 import subprocess
+import tarfile
 import tempfile
+import threading
 from pathlib import Path
 from typing import Optional
 
+import httpx
 from fastapi import APIRouter
 from pydantic import BaseModel
 
@@ -21,7 +26,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
-_LOCAL_TECTONIC = _BACKEND_DIR / "bin" / "tectonic.exe"
+_LOCAL_TECTONIC_WIN = _BACKEND_DIR / "bin" / "tectonic.exe"
+_LOCAL_TECTONIC_UNIX = _BACKEND_DIR / "bin" / "tectonic"
+_TECTONIC_LINUX_URL = (
+    "https://github.com/tectonic-typesetting/tectonic/releases/download/"
+    "tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-gnu.tar.gz"
+)
+_BOOTSTRAP_LOCK = threading.Lock()
 
 
 class CompileAsset(BaseModel):
@@ -41,16 +52,48 @@ class CompileResponse(BaseModel):
     error: Optional[str] = None
 
 
+def _bootstrap_linux_tectonic() -> str | None:
+    """Download portable Tectonic binary on Linux x86_64 (e.g. Render) if missing."""
+    if platform.system() != "Linux":
+        return None
+    arch = platform.machine().lower()
+    if arch not in ("x86_64", "amd64"):
+        return None
+
+    with _BOOTSTRAP_LOCK:
+        if _LOCAL_TECTONIC_UNIX.exists():
+            return str(_LOCAL_TECTONIC_UNIX)
+        try:
+            logger.info("Downloading Tectonic Linux binary for LaTeX compilation…")
+            _LOCAL_TECTONIC_UNIX.parent.mkdir(parents=True, exist_ok=True)
+            with httpx.Client(timeout=60.0, follow_redirects=True) as client:
+                resp = client.get(_TECTONIC_LINUX_URL)
+                resp.raise_for_status()
+            with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r:gz") as tar:
+                tar.extract("tectonic", path=_LOCAL_TECTONIC_UNIX.parent)
+            _LOCAL_TECTONIC_UNIX.chmod(0o755)
+            logger.info("✅ Tectonic Linux binary ready at %s", _LOCAL_TECTONIC_UNIX)
+            return str(_LOCAL_TECTONIC_UNIX)
+        except Exception as exc:
+            logger.warning("Failed to auto-download Tectonic: %s", exc)
+            return None
+
+
 def _find_compiler() -> tuple[str, str] | None:
-    """Locate Tectonic or pdflatex binary."""
-    if _LOCAL_TECTONIC.exists():
-        return ("tectonic", str(_LOCAL_TECTONIC))
+    """Locate Tectonic or pdflatex binary (auto-bootstrapping on Linux if needed)."""
+    if _LOCAL_TECTONIC_WIN.exists():
+        return ("tectonic", str(_LOCAL_TECTONIC_WIN))
+    if _LOCAL_TECTONIC_UNIX.exists():
+        return ("tectonic", str(_LOCAL_TECTONIC_UNIX))
     tectonic = shutil.which("tectonic")
     if tectonic:
         return ("tectonic", tectonic)
     pdflatex = shutil.which("pdflatex")
     if pdflatex:
         return ("pdflatex", pdflatex)
+    bootstrapped = _bootstrap_linux_tectonic()
+    if bootstrapped:
+        return ("tectonic", bootstrapped)
     return None
 
 
