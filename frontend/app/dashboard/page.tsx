@@ -189,7 +189,11 @@ export default function DashboardPage() {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
       const userId = user?.id ?? 'anon'
-      const userInterests: string[] = user?.user_metadata?.interests ?? ['Machine Learning', 'NLP']
+      const rawInterests = user?.user_metadata?.interests
+      const userInterests: string[] =
+        Array.isArray(rawInterests) && rawInterests.length > 0
+          ? rawInterests
+          : ['Machine Learning', 'NLP']
       const name: string = user?.user_metadata?.display_name ?? user?.email?.split('@')[0] ?? ''
       const key = makeCacheKey(userId, userInterests)
 

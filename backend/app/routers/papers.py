@@ -5,6 +5,7 @@ Papers router — paper discovery & recommendations.
 from __future__ import annotations
 
 import logging
+import random
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
@@ -102,13 +103,27 @@ async def get_recommendations(
         except Exception as exc:
             logger.warning("Cache check failed: %s", exc)
 
-    # 2. Cache Miss: Fetch from ArXiv
-    all_papers: list[dict[str, Any]] = []
-    for topic in topics[:3]:
-        fetched = await arxiv_service.search_papers(topic, max_results=5) # Fetch a few more to populate cache well
-        all_papers.extend(fetched)
+    # 2. Cache Miss (or explicit refresh): Fetch from ArXiv per interest and interleave
+    per_topic_buckets: list[list[dict[str, Any]]] = []
+    for topic in topics[:5]:
+        fetched = await arxiv_service.search_papers(
+            topic,
+            max_results=8 if refresh else 5,
+            sort_by_recent=True,
+        )
+        if refresh and len(fetched) > 1:
+            random.shuffle(fetched)
+        per_topic_buckets.append(fetched)
 
-    unique_papers = _deduplicate(all_papers)
+    # Round-robin interleave across all user interests so one topic doesn't monopolize the feed
+    interleaved: list[dict[str, Any]] = []
+    max_bucket_len = max((len(b) for b in per_topic_buckets), default=0)
+    for idx in range(max_bucket_len):
+        for bucket in per_topic_buckets:
+            if idx < len(bucket):
+                interleaved.append(bucket[idx])
+
+    unique_papers = _deduplicate(interleaved)
     formatted_papers = [_format_for_response(p) for p in unique_papers]
 
     # 3. Update Cache (Upsert)

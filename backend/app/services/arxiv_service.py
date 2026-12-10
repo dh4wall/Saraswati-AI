@@ -34,17 +34,25 @@ def _build_paper_dict(result: arxiv.Result) -> dict[str, Any]:
     }
 
 
-async def search_papers(query: str, max_results: int = 5) -> list[dict[str, Any]]:
+async def search_papers(
+    query: str,
+    max_results: int = 5,
+    sort_by_recent: bool = False,
+) -> list[dict[str, Any]]:
     """
     Search ArXiv for papers matching `query`.
     Returns up to `max_results` structured paper dicts.
-    Runs the blocking arxiv call in a thread pool so it doesn't block the event loop.
     """
     def _sync_search() -> list[dict[str, Any]]:
+        criterion = (
+            arxiv.SortCriterion.SubmittedDate
+            if sort_by_recent
+            else arxiv.SortCriterion.Relevance
+        )
         search = arxiv.Search(
             query=query,
             max_results=max_results,
-            sort_by=arxiv.SortCriterion.Relevance,
+            sort_by=criterion,
         )
         results = []
         for result in _client.results(search):
